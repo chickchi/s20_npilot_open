@@ -164,7 +164,11 @@ with open("board/obj/cert.h", "w") as f:
     f.write("\n".join(cert) + "\n")
 
 # panda fw
-build_project("panda", base_project_f4, "./board/main.c", [])
+# This trial branch also opts in when the updater builds a detached checkout.
+f4_flags = []
+if os.getenv("BLACK_PANDA_SCC2_STARTUP_FORWARDING", "1") == "1":
+  f4_flags.append("-DBLACK_PANDA_SCC2_STARTUP_FORWARDING")
+build_project("panda", base_project_f4, "./board/main.c", f4_flags)
 build_project("panda_h7", base_project_h7, "./board/main.c", [])
 
 # panda jungle fw

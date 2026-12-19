@@ -84,6 +84,15 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       resp[3] = ((time & 0xFF000000U) >> 24U);
       resp_len = 4U;
       break;
+    // **** 0xaa: confirm the stock bridge (0) or query support on this harness (1)
+    case 0xaa:
+      if (req->param1 == 1U) {
+        resp[0] = black_panda_scc2_startup_enabled() ? 2U : 0U;
+      } else {
+        resp[0] = black_panda_scc2_bridge_active() && (harness_check_ignition() || ignition_can);
+      }
+      resp_len = 1;
+      break;
     // **** 0xb0: set IR power
     case 0xb0:
       current_board->set_ir_power(req->param1);
@@ -139,6 +148,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xc5: DEBUG: drive relay
     case 0xc5:
+      black_panda_scc2_bridge_pending = false;
       set_intercept_relay((req->param1 & 0x1U), (req->param1 & 0x2U));
       break;
     // **** 0xc6: DEBUG: read SOM GPIO
@@ -213,6 +223,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xdb: set OBD CAN multiplexing mode
     case 0xdb:
+      black_panda_scc2_bridge_pending = false;
       if (req->param1 == 1U) {
         // Enable OBD CAN
         current_board->set_can_mode(CAN_MODE_OBD_CAN2);
@@ -223,6 +234,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xdc: set safety mode
     case 0xdc:
+      black_panda_scc2_bridge_pending = false;
       set_safety_mode(req->param1, (uint16_t)req->param2);
       break;
     // **** 0xdd: get healthpacket and CANPacket versions
@@ -234,6 +246,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xde: set can bitrate
     case 0xde:
+      black_panda_scc2_bridge_pending = false;
       if ((req->param1 < PANDA_BUS_CNT) && is_speed_valid(req->param2, speeds, sizeof(speeds)/sizeof(speeds[0]))) {
         bus_config[req->param1].can_speed = req->param2;
         bool ret = can_init(CAN_NUM_FROM_BUS_NUM(req->param1));
@@ -242,6 +255,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xdf: set alternative experience
     case 0xdf:
+      black_panda_scc2_bridge_pending = false;
       // you can only set this if you are in a non car safety mode
       if (!is_car_safety_mode(current_safety_mode)) {
         alternative_experience = req->param1;
@@ -263,6 +277,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xe5: set CAN loopback (for testing)
     case 0xe5:
+      black_panda_scc2_bridge_pending = false;
       can_loopback = req->param1 > 0U;
       can_init_all();
       break;
@@ -272,6 +287,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xe7: set power save state
     case 0xe7:
+      black_panda_scc2_bridge_pending = false;
       set_power_save_state(req->param1);
       break;
     // **** 0xe8: set can-fd auto swithing mode
@@ -293,6 +309,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
     // **** 0xf3: Heartbeat. Resets heartbeat counter.
     case 0xf3:
       {
+        black_panda_scc2_bridge_pending = false;
         heartbeat_counter = 0U;
         heartbeat_lost = false;
         heartbeat_disabled = false;
@@ -309,12 +326,14 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xf8: disable heartbeat checks
     case 0xf8:
+      black_panda_scc2_bridge_pending = false;
       if (!is_car_safety_mode(current_safety_mode)) {
         heartbeat_disabled = true;
       }
       break;
     // **** 0xf9: set CAN FD data bitrate
     case 0xf9:
+      black_panda_scc2_bridge_pending = false;
       if ((req->param1 < PANDA_CAN_CNT) &&
            is_speed_valid(req->param2, data_speeds, sizeof(data_speeds)/sizeof(data_speeds[0]))) {
         bus_config[req->param1].can_data_speed = req->param2;
@@ -326,6 +345,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xfc: set CAN FD non-ISO mode
     case 0xfc:
+      black_panda_scc2_bridge_pending = false;
       if (req->param1 < PANDA_CAN_CNT) {
         bus_config[req->param1].canfd_non_iso = (req->param2 != 0U);
         bool ret = can_init(CAN_NUM_FROM_BUS_NUM(req->param1));

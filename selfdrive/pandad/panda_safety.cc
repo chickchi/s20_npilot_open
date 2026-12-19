@@ -2,12 +2,33 @@
 #include "cereal/messaging/messaging.h"
 #include "common/swaglog.h"
 
-void PandaSafety::configureSafetyMode(bool is_onroad) {
+PandaSafety::PandaSafety(const std::vector<Panda *> &pandas)
+    : check_scc2_vehicle_state_(!pandas.empty() && pandas[0]->supports_scc2_stock_bridge().value_or(true)), pandas_(pandas) {}
+
+void PandaSafety::configureSafetyMode(bool is_onroad, bool vehicle_state_ready) {
   if (is_onroad && !safety_configured_) {
     updateMultiplexingMode();
 
     auto car_params = fetchCarParams();
     if (!car_params.empty()) {
+      if (check_scc2_vehicle_state_ && params_.getBool("SccOnBus2")) {
+        const auto health = vehicle_state_ready ? pandas_[0]->get_state() : std::nullopt;
+        const bool panda_ready = health && (health->ignition_line_pkt || health->ignition_can_pkt) &&
+                                 !health->heartbeat_lost_pkt && !health->power_save_enabled_pkt &&
+                                 health->fault_status_pkt == 0 && health->faults_pkt == 0;
+        if (!panda_ready) {
+          if (!waiting_for_vehicle_state_) {
+            LOGW("Keeping stock SCC/LKAS forwarding while waiting for valid vehicle and Panda state");
+            waiting_for_vehicle_state_ = true;
+          }
+          return;
+        }
+      }
+
+      if (waiting_for_vehicle_state_) {
+        LOGW("Vehicle state valid, handing off from stock SCC/LKAS");
+        waiting_for_vehicle_state_ = false;
+      }
       LOGW("got %lu bytes CarParams", car_params.size());
       setSafetyMode(car_params);
       safety_configured_ = true;
@@ -16,6 +37,7 @@ void PandaSafety::configureSafetyMode(bool is_onroad) {
     initialized_ = false;
     safety_configured_ = false;
     log_once_ = false;
+    waiting_for_vehicle_state_ = false;
   }
 }
 

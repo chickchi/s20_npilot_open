@@ -426,7 +426,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
 
   Params params;
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState"});
+  SubMaster sm({"selfdriveState", "carState"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(pandas);
   Panda *peripheral_panda = pandas[0];
@@ -448,7 +448,13 @@ void pandad_run(std::vector<Panda *> &pandas) {
       engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
       is_onroad = params.getBool("IsOnroad");
       process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started);
-      panda_safety.configureSafetyMode(is_onroad);
+      bool vehicle_state_ready = false;
+      if (sm.updated("carState") && sm.allAliveAndValid({"carState"})) {
+        const auto car_state = sm["carState"].getCarState();
+        vehicle_state_ready = car_state.getCanValid() && !car_state.getCanTimeout() && !car_state.getAccFaulted() &&
+                              !car_state.getSteerFaultTemporary() && !car_state.getSteerFaultPermanent();
+      }
+      panda_safety.configureSafetyMode(is_onroad, vehicle_state_ready);
     }
 
     // Send out peripheralState at 2Hz

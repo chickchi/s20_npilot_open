@@ -27,8 +27,6 @@
 #include "board/obj/gitversion.h"
 
 #include "board/can_comms.h"
-#include "board/main_comms.h"
-
 
 // ********************* Serial debugging *********************
 
@@ -41,8 +39,59 @@ void debug_ring_callback(uart_ring *ring) {
 
 // ****************************** safety mode ******************************
 
+static bool black_panda_scc2_startup_enabled(void) {
+#ifdef BLACK_PANDA_SCC2_STARTUP_FORWARDING
+  return (hw_type == HW_TYPE_BLACK_PANDA) &&
+         ((harness.status == HARNESS_STATUS_NORMAL) || (harness.status == HARNESS_STATUS_FLIPPED));
+#else
+  return false;
+#endif
+}
+
+static bool black_panda_scc2_bridge_pending = false;
+
+static bool black_panda_scc2_bridge_healthy(void) {
+  return black_panda_scc2_startup_enabled() && !relay_malfunction && (fault_status == FAULT_STATUS_NONE) &&
+         (power_save_status == POWER_SAVE_STATUS_DISABLED) && !can_loopback;
+}
+
+// The cold start or watchdog handoff ends when the host configures CAN or sends a heartbeat.
+static bool black_panda_scc2_bridge_active(void) {
+  // NOOUTPUT blocks host TX even if the generic RX hook sets controls_allowed.
+  return black_panda_scc2_bridge_pending && black_panda_scc2_bridge_healthy() &&
+         (current_safety_mode == SAFETY_NOOUTPUT) && (current_safety_config.tx_msgs_len == 0) &&
+         !current_safety_config.disable_forwarding && !heartbeat_disabled;
+}
+
+#include "board/main_comms.h"
+
+static uint8_t prev_harness_status = HARNESS_STATUS_NC;
+
 // this is the only way to leave silent mode
 void set_safety_mode(uint16_t mode, uint16_t param) {
+  const bool live_stock_handoff = (mode == SAFETY_NOOUTPUT) && (current_safety_mode == SAFETY_HYUNDAI_LEGACY) &&
+                                  (harness_check_ignition() || ignition_can) && (can_silent == ALL_CAN_LIVE) &&
+                                  black_panda_scc2_bridge_healthy();
+  if (live_stock_handoff) {
+    ENTER_CRITICAL();
+    const int err = set_safety_hooks(SAFETY_NOOUTPUT, 0U);
+    if (err == 0) {
+      // Drop host TX already queued for the old mode without reinitializing CAN or switching the relay.
+      for (uint8_t i = 0U; i < PANDA_CAN_CNT; i++) {
+        can_clear(can_queues[i]);
+        can_clear_send(CANIF_FROM_CAN_NUM(i), i);
+      }
+      safety_tx_blocked = 0;
+      safety_rx_invalid = 0;
+      current_safety_config.disable_forwarding = false;
+      black_panda_scc2_bridge_pending = true;
+    }
+    EXIT_CRITICAL();
+    if (err == 0) {
+      return;
+    }
+  }
+
   uint16_t mode_copy = mode;
   int err = set_safety_hooks(mode_copy, param);
   if (err == -1) {
@@ -55,6 +104,9 @@ void set_safety_mode(uint16_t mode, uint16_t param) {
   safety_tx_blocked = 0;
   safety_rx_invalid = 0;
 
+  const bool startup_forwarding = black_panda_scc2_startup_enabled() &&
+                                  ((mode_copy == SAFETY_NOOUTPUT) || (mode_copy == SAFETY_ELM327));
+
   switch (mode_copy) {
     case SAFETY_SILENT:
       set_intercept_relay(false, false);
@@ -62,12 +114,12 @@ void set_safety_mode(uint16_t mode, uint16_t param) {
       can_silent = ALL_CAN_SILENT;
       break;
     case SAFETY_NOOUTPUT:
-      set_intercept_relay(false, false);
+      set_intercept_relay(startup_forwarding, false);
       current_board->set_can_mode(CAN_MODE_NORMAL);
       can_silent = ALL_CAN_LIVE;
       break;
     case SAFETY_ELM327:
-      set_intercept_relay(false, false);
+      set_intercept_relay(startup_forwarding, false);
       heartbeat_counter = 0U;
       heartbeat_lost = false;
 
@@ -90,6 +142,11 @@ void set_safety_mode(uint16_t mode, uint16_t param) {
       break;
   }
   can_init_all();
+  if (startup_forwarding) {
+    // The relay is in intercept and CAN is ready. Bridge received OEM frames
+    // using the existing forwarding hook; keep the mode's host TX policy.
+    current_safety_config.disable_forwarding = false;
+  }
 }
 
 bool is_car_safety_mode(uint16_t mode) {
@@ -112,7 +169,7 @@ static void __attribute__ ((noinline)) enable_fpu(void) {
   SCB->CPACR |= ((3UL << (10U * 2U)) | (3UL << (11U * 2U)));
 }
 
-// go into SILENT when heartbeat isn't received for this amount of seconds.
+// Heartbeat timeout thresholds in seconds.
 #define HEARTBEAT_IGNITION_CNT_ON 5U
 #define HEARTBEAT_IGNITION_CNT_OFF 2U
 
@@ -120,7 +177,6 @@ static void __attribute__ ((noinline)) enable_fpu(void) {
 static void tick_handler(void) {
   static uint32_t siren_countdown = 0; // siren plays while countdown > 0
   static uint32_t controls_allowed_countdown = 0;
-  static uint8_t prev_harness_status = HARNESS_STATUS_NC;
   static uint8_t loop_counter = 0U;
   static bool relay_malfunction_prev = false;
 
@@ -220,11 +276,15 @@ static void tick_handler(void) {
       }
 
       if (!heartbeat_disabled) {
-        // if the heartbeat has been gone for a while, go to SILENT safety mode and enter power save
         if (heartbeat_counter >= (started ? HEARTBEAT_IGNITION_CNT_ON : HEARTBEAT_IGNITION_CNT_OFF)) {
+          const bool already_forwarding = ((current_safety_mode == SAFETY_NOOUTPUT) ||
+                                           (current_safety_mode == SAFETY_ELM327)) && !current_safety_config.disable_forwarding;
+          const bool preserve_stock_can = started && black_panda_scc2_bridge_healthy() &&
+                                          (already_forwarding || (current_safety_mode == SAFETY_HYUNDAI_LEGACY));
           print("device hasn't sent a heartbeat for 0x");
           puth(heartbeat_counter);
-          print(" seconds. Safety is set to SILENT mode.\n");
+          print(preserve_stock_can ? " seconds. NOOUTPUT with stock forwarding.\n" :
+                                     " seconds. Safety is set to SILENT mode.\n");
 
           if (controls_allowed_countdown > 0U) {
             siren_countdown = 3U;
@@ -239,12 +299,20 @@ static void tick_handler(void) {
           // clear heartbeat engaged state
           heartbeat_engaged = false;
 
-          if (current_safety_mode != SAFETY_SILENT) {
-            set_safety_mode(SAFETY_SILENT, 0U);
-          }
+          if (preserve_stock_can) {
+            if (current_safety_mode != SAFETY_NOOUTPUT) {
+              set_safety_mode(SAFETY_NOOUTPUT, 0U);
+            }
+            black_panda_scc2_bridge_pending = true;
+          } else {
+            black_panda_scc2_bridge_pending = false;
+            if (current_safety_mode != SAFETY_SILENT) {
+              set_safety_mode(SAFETY_SILENT, 0U);
+            }
 
-          if (power_save_status != POWER_SAVE_STATUS_ENABLED) {
-            set_power_save_state(POWER_SAVE_STATUS_ENABLED);
+            if (power_save_status != POWER_SAVE_STATUS_ENABLED) {
+              set_power_save_state(POWER_SAVE_STATUS_ENABLED);
+            }
           }
 
           // Also disable IR when the heartbeat goes missing
@@ -320,8 +388,15 @@ int main(void) {
     fan_init();
   }
 
-  // init to SILENT and can silent
-  set_safety_mode(SAFETY_SILENT, 0U);
+  const bool startup_forwarding = black_panda_scc2_startup_enabled();
+  if (startup_forwarding) {
+    // Apply harness orientation before the first frame and avoid reinitializing
+    // the same CAN mapping again on the first timer tick.
+    can_set_orientation(harness.status == HARNESS_STATUS_FLIPPED);
+    prev_harness_status = harness.status;
+  }
+  set_safety_mode(startup_forwarding ? SAFETY_NOOUTPUT : SAFETY_SILENT, 0U);
+  black_panda_scc2_bridge_pending = startup_forwarding;
 
   // enable CAN TXs
   enable_can_transceivers(true);

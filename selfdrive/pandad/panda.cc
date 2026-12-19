@@ -58,6 +58,18 @@ std::vector<std::string> Panda::list(bool usb_only) {
   return serials;
 }
 
+std::optional<bool> Panda::supports_scc2_stock_bridge() {
+  if (hw_type != cereal::PandaState::PandaType::BLACK_PANDA) {
+    return false;
+  }
+
+  uint8_t support = 0;
+  if (handle->control_read(0xaa, 1, 0, &support, 1, 100) != 1) {
+    return std::nullopt;
+  }
+  return support == 2U;
+}
+
 void Panda::set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16_t safety_param) {
   handle->control_write(0xdc, (uint16_t)safety_model, safety_param);
 }

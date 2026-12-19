@@ -143,8 +143,10 @@ class Panda:
   HARNESS_STATUS_NORMAL = 1
   HARNESS_STATUS_FLIPPED = 2
 
-  def __init__(self, serial: str | None = None, claim: bool = True, disable_checks: bool = True, can_speed_kbps: int = 500, cli: bool = True):
+  def __init__(self, serial: str | None = None, claim: bool = True, disable_checks: bool = True, can_speed_kbps: int = 500,
+               cli: bool = True, *, preserve_scc2_startup: bool = False):
     self._disable_checks = disable_checks
+    self._preserve_scc2_startup = preserve_scc2_startup
 
     self._handle: BaseHandle
     self._handle_open = False
@@ -244,6 +246,11 @@ class Panda:
     hw_type = self.get_type()
     if hw_type in Panda.DEPRECATED_DEVICES:
       print("WARNING: Using deprecated HW")
+
+    if self._preserve_scc2_startup and not self.bootstub and hw_type == Panda.HW_TYPE_BLACK and self.has_scc2_startup_bridge():
+      # The firmware confirmed ignition-on NOOUTPUT with the stock CAN bridge active.
+      # Leave the heartbeat, CAN bitrates and transceivers as they are for pandad.
+      return
 
     # disable openpilot's heartbeat checks
     if self._disable_checks:
@@ -834,6 +841,12 @@ class Panda:
   def get_microsecond_timer(self):
     dat = self._handle.controlRead(Panda.REQUEST_IN, 0xa8, 0, 0, 4)
     return struct.unpack("I", dat)[0]
+
+  def has_scc2_startup_bridge(self) -> bool:
+    try:
+      return self._handle.controlRead(Panda.REQUEST_IN, 0xaa, 0, 0, 1, timeout=100) == b"\x01"
+    except usb1.USBErrorPipe:
+      return False
 
   # ******************* IR *******************
   def set_ir_power(self, percentage):

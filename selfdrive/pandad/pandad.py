@@ -23,7 +23,7 @@ def get_expected_signature(panda: Panda) -> bytes:
 
 def flash_panda(panda_serial: str) -> Panda:
   try:
-    panda = Panda(panda_serial)
+    panda = Panda(panda_serial, preserve_scc2_startup=True)
   except PandaProtocolMismatch:
     cloudlog.warning("detected protocol mismatch, reflashing panda")
     HARDWARE.recover_internal_panda()
@@ -73,6 +73,7 @@ def main() -> None:
   process = None
   do_exit = False
   signal.signal(signal.SIGINT, signal_handler)
+  signal.signal(signal.SIGTERM, signal_handler)
 
   count = 0
   first_run = True
@@ -149,9 +150,13 @@ def main() -> None:
           cloudlog.event("panda.som_reset_triggered", health=health, serial=panda.get_usb_serial())
 
         if first_run:
-          # reset panda to ensure we're in a good state
-          cloudlog.info(f"Resetting panda {panda.get_usb_serial()}")
-          panda.reset(reconnect=True)
+          if panda.get_type() == Panda.HW_TYPE_BLACK and panda.has_scc2_startup_bridge():
+            # Drop buffered pre-host RX samples. Native pandad resets USB framing on connect.
+            panda.can_clear(0xFFFF)
+            cloudlog.warning("Keeping Black Panda's stock CAN bridge during host startup")
+          else:
+            cloudlog.warning(f"Resetting panda {panda.get_usb_serial()}")
+            panda.reset(reconnect=True)
 
       for p in pandas:
         p.close()
