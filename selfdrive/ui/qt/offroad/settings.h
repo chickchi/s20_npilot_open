@@ -165,6 +165,7 @@ private:
 };
 
 class QTimer;
+class JetlinkHub;
 
 class JetlinkPanel : public ListWidget {
   Q_OBJECT
@@ -181,7 +182,7 @@ private:
 
   Params params;
   ButtonControl *server;
-  LabelControl *status;
+  JetlinkHub *hub;
   QTimer *timer;
 };
 
