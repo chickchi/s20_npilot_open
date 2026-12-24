@@ -17,6 +17,7 @@
 #include "selfdrive/ui/qt/widgets/scrollview.h"
 #include "selfdrive/ui/qt/offroad/developer_panel.h"
 #include "selfdrive/ui/qt/offroad/firehose.h"
+#include "selfdrive/ui/qt/offroad/jetlink_hub.h"
 #include "selfdrive/ui/qt/widgets/toggle.h"
 #include "selfdrive/ui/ui.h"
 #include "selfdrive/ui/qt/util.h"
@@ -494,6 +495,9 @@ SettingsWindow::SettingsWindow(QWidget *parent) : QFrame(parent) {
   }
   panels.append({tr("Options"), new CommunityPanel(this)});
 
+  if (isNpilot()) {
+    panels.append({"Jetlink", new JetlinkPanel(this)});
+  }
   panels.append({"nTune", new nTuneMainWidget(this)});
 
   nav_btns = new QButtonGroup(this);
@@ -508,13 +512,14 @@ SettingsWindow::SettingsWindow(QWidget *parent) : QFrame(parent) {
         background: none;
         font-size: 58px;
         font-weight: 600;
-        padding: 12px 28px;
+        padding: 12px 36px 12px 28px;
         border-radius: 20px;
       }
       QPushButton:checked {
         color: #eef1f4;
         background-color: #1d2126;
         border-right: 8px solid #f4c21b;
+        padding-right: 28px;
       }
       QPushButton:pressed {
         color: #cdd3da;
@@ -845,6 +850,65 @@ void CommunityPanel::restartOnChange(ParamControl *toggle, const QString &param)
       params.putBool("OnroadCycleRequested", true);
     }
   });
+}
+
+JetlinkPanel::JetlinkPanel(QWidget *parent) : ListWidget(parent) {
+  server = new ButtonControl(tr("External model server"), tr("CHANGE"),
+                             tr("Runs a larger driving model on an inference device with Jetlink. If it is connected before you engage, it drives. "
+                                "If the connection is lost, the built-in model takes over until you disengage."), this);
+  connect(server, &ButtonControl::clicked, this, &JetlinkPanel::selectServer);
+  addItem(server);
+
+  hub = new JetlinkHub(this);
+  addItem(hub);
+
+  timer = new QTimer(this);
+  timer->setInterval(1000);
+  connect(timer, &QTimer::timeout, this, &JetlinkPanel::refresh);
+}
+
+void JetlinkPanel::showEvent(QShowEvent *event) {
+  refresh();
+  timer->start();
+}
+
+void JetlinkPanel::hideEvent(QHideEvent *event) {
+  timer->stop();
+}
+
+void JetlinkPanel::refresh() {
+  const QString address = QString::fromStdString(params.get("JetlinkAddress"));
+  const std::string state = params.get("JetlinkStatus");
+  server->setValue(address.isEmpty() ? tr("Off") : address.toLower() == "auto" ? tr("Automatic (USB or Ethernet)") : address);
+  hub->refresh(uiState()->scene.pandaType != cereal::PandaState::PandaType::UNKNOWN,
+               uiState()->scene.started && (state == "running" || state == "ready"));
+}
+
+void JetlinkPanel::selectServer() {
+  const QString current = QString::fromStdString(params.get("JetlinkAddress"));
+  const bool automatic = current.toLower() == "auto";
+  const QString off = tr("Off"), lan = tr("Automatic (USB or Ethernet)"), enter = tr("Enter an address");
+  QStringList options = {off, lan};
+  if (!current.isEmpty() && !automatic) options << current;
+  options << enter;
+  const QString selection = MultiOptionDialog::getSelection(tr("External model server"), options,
+                                                            current.isEmpty() ? off : automatic ? lan : current, this);
+  if (selection.isEmpty()) return;
+  QString address = selection == off ? "" : selection == lan ? "auto" : selection;
+  if (selection == enter) {
+    address = InputDialog::getText(tr("External model server"), this, tr("IP address or address:port"),
+                                   false, 1, automatic ? "" : current).trimmed();
+    if (address.isEmpty()) return;
+  }
+  if (address == current) return;
+  if (uiState()->engaged() &&
+      !RestartWarningDialog(tr("openpilot will disengage"), tr("Applying this restarts openpilot. Apply now?"),
+                            tr("Cancel"), tr("Restart"), this).exec()) return;
+  if (address.isEmpty()) params.remove("JetlinkAddress");
+  else params.put("JetlinkAddress", address.toStdString());
+  params.remove("JetlinkStatus");
+  if (uiState()->scene.started) params.putBool("OnroadCycleRequested", true);
+  refresh();
 }
 
 void CommunityPanel::showEvent(QShowEvent *event) {

@@ -165,6 +165,26 @@ private:
 };
 
 class QTimer;
+class JetlinkHub;
+
+class JetlinkPanel : public ListWidget {
+  Q_OBJECT
+public:
+  explicit JetlinkPanel(QWidget *parent = nullptr);
+
+protected:
+  void showEvent(QShowEvent *event) override;
+  void hideEvent(QHideEvent *event) override;
+
+private:
+  void refresh();
+  void selectServer();
+
+  Params params;
+  ButtonControl *server;
+  JetlinkHub *hub;
+  QTimer *timer;
+};
 
 // nPilotOS: Android owns Wi-Fi. Shows its state (from `cmd wifi status` in the
 // Android root) and opens Android's Wi-Fi settings. Refreshed when shown and on
