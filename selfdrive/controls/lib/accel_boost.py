@@ -50,7 +50,8 @@ class AccelBoost:
     gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while the road ahead is clear, braking is left to the model
     base_accel = output_a_target_e2e + gas_boost + self.bias_filter.x
 
-    if not allow_no_lead_boost or personality != log.LongitudinalPersonality.aggressive or curve_offset != 0.0:
+    supports_no_lead_boost = personality in (log.LongitudinalPersonality.standard, log.LongitudinalPersonality.aggressive)
+    if not allow_no_lead_boost or not supports_no_lead_boost or curve_offset != 0.0:
       self._reset_no_lead_boost()
       return base_accel
 
