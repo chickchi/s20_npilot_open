@@ -25,6 +25,21 @@ CLOSE_STOP_DIST = 3.0    # m
 CLOSE_STOP_V_EGO = 0.6   # m/s
 CLOSE_STOP_V_LEAD = 0.5  # m/s
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+NO_LEAD_BOOST_SERVICES = ['carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState', 'modelV2', 'liveParameters']
+
+
+def has_clear_road_for_boost(sm):
+  if not sm.all_checks(NO_LEAD_BOOST_SERVICES):
+    return False
+
+  model_time_ns = sm.logMonoTime['modelV2']
+  if not all(0 < sm.logMonoTime[service] and abs(model_time_ns - sm.logMonoTime[service]) <= 350_000_000
+             for service in NO_LEAD_BOOST_SERVICES):
+    return False
+
+  radar = sm['radarState']
+  leads = sm['modelV2'].leadsV3
+  return not radar.leadOne.status and not radar.leadTwo.status and len(leads) >= 2 and all(lead.prob < 0.35 for lead in leads)
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
@@ -133,7 +148,17 @@ class LongitudinalPlanner:
 
     # upstream 8ca7fef60: Standard / Aggressive (the Options panel's Driving Personality) boost the model's accel
     # while its plan runs ahead of the current speed and no curve slowdown is on
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    car_state = sm['carState']
+    allow_no_lead_boost = (
+      self.autospeed and self.CP.openpilotLongitudinalControl and self.CP.sccBus == 2 and not reset_state and
+      sm['selfdriveState'].enabled and sm['carControl'].longActive and car_state.canValid and not car_state.canTimeout and
+      not (sm['controlsState'].forceDecel or self.fcw or output_should_stop_e2e or output_should_stop_mpc or cruise_should_stop) and
+      has_clear_road_for_boost(sm)
+    )
+    output_a_target_e2e = self.accel_boost.update(
+      sm, output_a_target_e2e, curve_offset, allow_no_lead_boost=allow_no_lead_boost,
+      cruise_gap_kph=(v_cruise - v_ego) * CV.MS_TO_KPH, accel_limit=min(self.a_cruise, output_a_target_mpc),
+    )
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
